@@ -1,5 +1,11 @@
 # Tribunal
 
+## Local evaluation boundary
+
+Use synthetic identifiers and run a single service process. The API serializes access to in-memory decisions and checks the existing audit chain before extending it. An unreadable model or a failed chain check can return HTTP 503. Preserve a damaged log for inspection and recover from a verified backup before restarting. Full verification takes time proportional to the record count. Detecting deletion of a valid suffix still requires an independently stored chain head.
+
+Supply an explicit UTC offset for timestamps, such as `2026-01-02T12:30:00Z`. Only load trusted, locally trained model files. Use `python -m pytest -q` to run the regression suite. This project lacks the authentication, persistent feature state and governance needed to decide real transactions.
+
 **Fraud triage that writes down why.**
 
 Every decline gets a reason. Every reason gets a receipt.
