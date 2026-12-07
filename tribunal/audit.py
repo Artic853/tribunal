@@ -69,15 +69,10 @@ class AuditLog:
         """Pick up the chain where a previous process left off."""
         if not os.path.exists(self.path):
             return 0, GENESIS
-        last = None
-        with open(self.path, "r") as fh:
-            for line in fh:
-                if line.strip():
-                    last = line
-        if last is None:
-            return 0, GENESIS
-        rec = json.loads(last)
-        return rec["seq"] + 1, rec["hash"]
+        ok, index, message, count, head = _check(self.path)
+        if not ok:
+            raise ValueError(f"Cannot resume audit at record {index}: {message}")
+        return count, head
 
     def append(self, payload: Dict[str, Any]) -> AuditRecord:
         with self._lock:
@@ -112,19 +107,34 @@ def verify(path: str) -> Tuple[bool, Optional[int], str]:
 
     Returns (ok, first_bad_index, message).
     """
-    prev = GENESIS
-    n = 0
-    for i, rec in enumerate(read_records(path)):
-        if rec["prev_hash"] != prev:
-            return False, i, f"record {i} points at {rec['prev_hash'][:12]}, expected {prev[:12]}"
-        expected = record_hash(prev, rec["payload"])
-        if rec["hash"] != expected:
-            return False, i, f"record {i} payload does not match its hash - it was modified"
-        if rec["seq"] != i:
-            return False, i, f"record {i} has sequence number {rec['seq']}"
-        prev = rec["hash"]
-        n += 1
-    return True, None, f"chain intact across {n:,} records, head {prev[:16]}"
+    ok, bad, message, _, _ = _check(path)
+    return ok, bad, message
+
+
+def _check(path: str) -> Tuple[bool, Optional[int], str, int, str]:
+    prev, n = GENESIS, 0
+    with open(path, "rb") as stream:
+        for line in stream:
+            if not line.strip():
+                continue
+            try:
+                rec = json.loads(line)
+            except (ValueError, UnicodeError):
+                return False, n, "invalid JSON record", n, prev
+            if not isinstance(rec, dict) or not isinstance(rec.get("payload"), dict):
+                return False, n, "invalid record structure", n, prev
+            if type(rec.get("seq")) is not int or rec["seq"] != n:
+                return False, n, "sequence mismatch", n, prev
+            if rec.get("prev_hash") != prev:
+                return False, n, "previous hash mismatch", n, prev
+            expected = record_hash(prev, rec["payload"])
+            if rec.get("hash") != expected:
+                return False, n, "payload hash mismatch", n, prev
+            if not line.endswith(b"\n"):
+                return False, n, "incomplete record delimiter", n, prev
+            prev = expected
+            n += 1
+    return True, None, f"chain intact across {n:,} records, head {prev[:16]}", n, prev
 
 
 def query(path: str, **filters: Any) -> List[Dict[str, Any]]:

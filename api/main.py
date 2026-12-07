@@ -27,11 +27,12 @@ from __future__ import annotations
 
 import os
 import time
+from threading import RLock
 from datetime import datetime, timezone
 from typing import Any, Dict, List, Optional
 
 from fastapi import FastAPI, HTTPException
-from pydantic import BaseModel, Field
+from pydantic import AwareDatetime, BaseModel, ConfigDict, Field
 
 from tribunal.agent import Tribunal
 from tribunal.audit import AuditLog, verify
@@ -50,9 +51,18 @@ app = FastAPI(
 )
 
 _agent: Optional[Tribunal] = None
+_lock = RLock()
 
 
 def agent() -> Tribunal:
+    with _lock:
+        try:
+            return _load_agent()
+        except (OSError, ValueError) as exc:
+            raise HTTPException(503, "Model or audit unavailable") from exc
+
+
+def _load_agent() -> Tribunal:
     global _agent
     if _agent is None:
         model = RiskModel(MODEL_PATH)
@@ -68,20 +78,21 @@ def agent() -> Tribunal:
 
 
 class Transaction(BaseModel):
-    cc_num: str = Field(..., description="Card identifier. Never logged in full.")
+    model_config = ConfigDict(str_strip_whitespace=True, allow_inf_nan=False, extra="forbid")
+    cc_num: str = Field(..., min_length=1, max_length=128, description="Card identifier. Never logged in full.")
     amt: float = Field(..., gt=0)
-    merchant: str
-    category: str
-    merch_lat: float
-    merch_long: float
-    lat: float = Field(..., description="Cardholder home latitude")
-    long: float = Field(..., description="Cardholder home longitude")
-    city_pop: int = 10000
-    age_years: float = 35.0
-    ts: Optional[str] = Field(None, description="ISO 8601; defaults to now")
+    merchant: str = Field(min_length=1, max_length=256)
+    category: str = Field(min_length=1, max_length=128)
+    merch_lat: float = Field(ge=-90, le=90)
+    merch_long: float = Field(ge=-180, le=180)
+    lat: float = Field(ge=-90, le=90, description="Cardholder home latitude")
+    long: float = Field(ge=-180, le=180, description="Cardholder home longitude")
+    city_pop: int = Field(10000, ge=0)
+    age_years: float = Field(35.0, ge=0, le=130)
+    ts: Optional[AwareDatetime] = Field(None, description="ISO 8601 with UTC offset, defaults to now")
 
     def to_txn(self) -> Dict[str, Any]:
-        when = datetime.fromisoformat(self.ts) if self.ts else datetime.now(timezone.utc)
+        when = self.ts.astimezone(timezone.utc) if self.ts else datetime.now(timezone.utc)
         return {
             "unix_ts": when.timestamp(),
             "cc_num": self.cc_num,
@@ -124,9 +135,12 @@ class DecisionResponse(BaseModel):
 def decide(txn: Transaction) -> DecisionResponse:
     t0 = time.perf_counter()
     try:
-        v = agent().handle(txn.to_txn())
+        with _lock:
+            v = agent().handle(txn.to_txn())
+    except HTTPException:
+        raise
     except Exception as exc:  # pragma: no cover
-        raise HTTPException(status_code=500, detail=f"decision failed: {exc}") from exc
+        raise HTTPException(status_code=500, detail="Decision processing failed") from exc
 
     return DecisionResponse(
         decision=v.decision.value,
@@ -150,7 +164,8 @@ def decide(txn: Transaction) -> DecisionResponse:
 def audit_verify() -> Dict[str, Any]:
     if not os.path.exists(AUDIT_PATH):
         return {"ok": True, "message": "no decisions recorded yet"}
-    ok, bad, msg = verify(AUDIT_PATH)
+    with _lock:
+        ok, bad, msg = verify(AUDIT_PATH)
     return {"ok": ok, "first_bad_record": bad, "message": msg}
 
 
