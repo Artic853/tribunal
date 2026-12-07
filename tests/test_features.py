@@ -35,7 +35,7 @@ def txn(ts, cc="c1", amt=100.0, merchant="m1", category="grocery_pos",
     import datetime as dt
 
     if hour is None:
-        hour = dt.datetime.utcfromtimestamp(ts).hour
+        hour = dt.datetime.fromtimestamp(ts, tz=dt.timezone.utc).hour
     return {
         "unix_ts": ts, "cc_num": cc, "amt": amt, "merchant": merchant,
         "category": category, "lat": lat, "long": lon,
